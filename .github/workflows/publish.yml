@@ -204,6 +204,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     environment: production
+    outputs:
+      packages: ${{ steps.publish.outputs.summary }}
     permissions:
       id-token: write
     env:
@@ -315,15 +317,48 @@ jobs:
             echo "- \`$NAME@$VERSION\` on dist-tag \`$EXPECT_TAG\` with provenance" >> "$GITHUB_STEP_SUMMARY"
           done < "$RUNNER_TEMP/npm-dist/manifest.tsv"
 
-      - name: Notify Slack
-        if: success()
-        uses: slackapi/slack-github-action@dcb1066f776dd043e64d0e8ba94ca15cc7e1875d # v4.0.0
+  # One line per successful publish, posted from its own job so the webhook
+  # secret never shares a job with the OIDC token. Skipped when it is unset.
+  notify:
+    name: Post release notice
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    env:
+      SLACK_RELEASES_WEBHOOK_URL: ${{ secrets.SLACK_RELEASES_WEBHOOK_URL }}
+    steps:
+      - name: Post release notice
+        if: env.SLACK_RELEASES_WEBHOOK_URL != ''
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          PACKAGES: ${{ needs.publish.outputs.packages }}
         with:
-          webhook: ${{ secrets.SLACK_WEBHOOK_URL }}
-          webhook-type: incoming-webhook
-          payload: |
-            blocks:
-              - type: "section"
-                text:
-                  type: "mrkdwn"
-                  text: "Published to npm (${{ inputs.channel }}) from `${{ github.ref_name }}`:\n${{ steps.publish.outputs.summary }}${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          script: |
+            const { owner, repo } = context.repo;
+            const e = process.env;
+            const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+            // The publish step separates name@version entries with a literal "\n".
+            const pkgs = e.PACKAGES.split('\\n').map((p) => p.trim()).filter(Boolean).map((p) => {
+              const at = p.lastIndexOf('@');
+              return `<https://www.npmjs.com/package/${p.slice(0, at)}/v/${p.slice(at + 1)}|${esc(p)}>`;
+            });
+            if (!pkgs.length) return core.setFailed('The publish job reported no packages');
+            // Merge commits read "Merge pull request #N from ..."; show #N and the PR title instead.
+            const { data: commit } = await github.rest.repos.getCommit({ owner, repo, ref: context.sha });
+            const lines = commit.commit.message.split('\n').map((l) => l.trim()).filter(Boolean);
+            const merge = lines[0].match(/^Merge pull request #(\d+) from /);
+            const what = merge && lines[1]
+              ? `<${context.serverUrl}/${owner}/${repo}/pull/${merge[1]}|#${merge[1]}> ${esc(lines[1])}`
+              : esc(lines[0]);
+            const latest = e.IN_CHANNEL === 'latest';
+            const tag = latest ? '' : ` (${esc(e.IN_DIST_TAG)})`;
+            const text = `${latest ? ':rocket: ' : ''}SDK published to npm${tag} - ${pkgs.join(', ')} <${commit.html_url}|${context.sha.slice(0, 7)}> ${what}`;
+            const res = await fetch(e.SLACK_RELEASES_WEBHOOK_URL, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ text, unfurl_links: false }),
+            });
+            if (!res.ok) return core.setFailed(`Webhook returned HTTP ${res.status}: ${await res.text()}`);
+            core.info(text);
