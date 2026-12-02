@@ -317,11 +317,55 @@ jobs:
             echo "- \`$NAME@$VERSION\` on dist-tag \`$EXPECT_TAG\` with provenance" >> "$GITHUB_STEP_SUMMARY"
           done < "$RUNNER_TEMP/npm-dist/manifest.tsv"
 
+  # latest only: one Linear release per publish, named after the package version.
+  # No include_paths: the pipeline keeps one scan baseline for every package.
+  linear-release:
+    name: Linear release
+    needs: publish
+    if: inputs.channel == 'latest'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      url: ${{ steps.linear.outputs.release-url }}
+    env:
+      LINEAR_ACCESS_KEY: ${{ secrets.LINEAR_ACCESS_KEY }}
+    steps:
+      - name: Release name
+        id: name
+        if: env.LINEAR_ACCESS_KEY != ''
+        env:
+          PACKAGES: ${{ needs.publish.outputs.packages }}
+        run: |
+          set -euo pipefail
+          NAME="${PACKAGES%\\n}"
+          [[ "$NAME" =~ ^@lombard\.finance/sdk(-[a-z]+)?@[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+            || { echo "::error::expected one latest package, got '$PACKAGES'"; exit 1; }
+          echo "release=$NAME" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: env.LINEAR_ACCESS_KEY != ''
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Sync the Linear release
+        id: linear
+        if: env.LINEAR_ACCESS_KEY != ''
+        uses: linear/linear-release-action@cfd42077dccdc0c26a38589934e2aa11046f57b7 # v0.18.3
+        with:
+          access_key: ${{ env.LINEAR_ACCESS_KEY }}
+          command: sync
+          name: ${{ steps.name.outputs.release }}
+          version: ${{ steps.name.outputs.release }}
+
   # One line per successful publish, posted from its own job so the webhook
   # secret never shares a job with the OIDC token. Skipped when it is unset.
   notify:
     name: Post release notice
-    needs: publish
+    needs: [publish, linear-release]
+    if: always() && needs.publish.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -334,6 +378,7 @@ jobs:
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           PACKAGES: ${{ needs.publish.outputs.packages }}
+          LINEAR_URL: ${{ needs.linear-release.outputs.url }}
         with:
           script: |
             const { owner, repo } = context.repo;
@@ -354,7 +399,8 @@ jobs:
               : esc(lines[0]);
             const latest = e.IN_CHANNEL === 'latest';
             const tag = latest ? '' : ` (${esc(e.IN_DIST_TAG)})`;
-            const text = `${latest ? ':rocket: ' : ''}SDK published to npm${tag} - ${pkgs.join(', ')} <${commit.html_url}|${context.sha.slice(0, 7)}> ${what}`;
+            let text = `${latest ? ':rocket: ' : ''}SDK published to npm${tag} - ${pkgs.join(', ')} <${commit.html_url}|${context.sha.slice(0, 7)}> ${what}`;
+            if (e.LINEAR_URL) text += ` · <${e.LINEAR_URL}|Linear>`;
             const res = await fetch(e.SLACK_RELEASES_WEBHOOK_URL, {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
