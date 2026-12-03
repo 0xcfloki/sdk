@@ -318,7 +318,8 @@ jobs:
           done < "$RUNNER_TEMP/npm-dist/manifest.tsv"
 
   # latest only: one release per publish in the package's own Linear pipeline.
-  # Each pipeline has its own access key and baseline; unmapped or unset keys skip.
+  # Each pipeline has its own key and baseline. Keys are named statically so the
+  # runner gets only the selected one; an unset key skips.
   linear-release:
     name: Linear release
     needs: publish
@@ -330,7 +331,17 @@ jobs:
     outputs:
       url: ${{ steps.linear.outputs.release-url }}
     env:
-      LINEAR_ACCESS_KEY: ${{ secrets[fromJSON('{"sdk-common":"LINEAR_ACCESS_KEY_SDK_COMMON","sdk":"LINEAR_ACCESS_KEY_SDK","sdk-solana":"LINEAR_ACCESS_KEY_SDK_SOLANA","sdk-sui":"LINEAR_ACCESS_KEY_SDK_SUI","sdk-starknet":"LINEAR_ACCESS_KEY_SDK_STARKNET","sdk-devtools":"LINEAR_ACCESS_KEY_SDK_DEVTOOLS","sdk-agent":"LINEAR_ACCESS_KEY_SDK_AGENT","sdk-agentkit":"LINEAR_ACCESS_KEY_SDK_AGENTKIT","sdk-react":"LINEAR_ACCESS_KEY_SDK_REACT"}')[inputs.package]] }}
+      LINEAR_ACCESS_KEY: >-
+        ${{ (inputs.package == 'sdk-common' && secrets.LINEAR_ACCESS_KEY_SDK_COMMON)
+        || (inputs.package == 'sdk' && secrets.LINEAR_ACCESS_KEY_SDK)
+        || (inputs.package == 'sdk-solana' && secrets.LINEAR_ACCESS_KEY_SDK_SOLANA)
+        || (inputs.package == 'sdk-sui' && secrets.LINEAR_ACCESS_KEY_SDK_SUI)
+        || (inputs.package == 'sdk-starknet' && secrets.LINEAR_ACCESS_KEY_SDK_STARKNET)
+        || (inputs.package == 'sdk-devtools' && secrets.LINEAR_ACCESS_KEY_SDK_DEVTOOLS)
+        || (inputs.package == 'sdk-agent' && secrets.LINEAR_ACCESS_KEY_SDK_AGENT)
+        || (inputs.package == 'sdk-agentkit' && secrets.LINEAR_ACCESS_KEY_SDK_AGENTKIT)
+        || (inputs.package == 'sdk-react' && secrets.LINEAR_ACCESS_KEY_SDK_REACT)
+        || '' }}
     steps:
       - name: Missing access key
         if: env.LINEAR_ACCESS_KEY == ''
