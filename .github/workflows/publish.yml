@@ -317,8 +317,8 @@ jobs:
             echo "- \`$NAME@$VERSION\` on dist-tag \`$EXPECT_TAG\` with provenance" >> "$GITHUB_STEP_SUMMARY"
           done < "$RUNNER_TEMP/npm-dist/manifest.tsv"
 
-  # latest only: one Linear release per publish, named after the package version.
-  # No include_paths: the pipeline keeps one scan baseline for every package.
+  # latest only: one release per publish in the package's own Linear pipeline.
+  # Each pipeline has its own access key and baseline; unmapped or unset keys skip.
   linear-release:
     name: Linear release
     needs: publish
@@ -330,8 +330,12 @@ jobs:
     outputs:
       url: ${{ steps.linear.outputs.release-url }}
     env:
-      LINEAR_ACCESS_KEY: ${{ secrets.LINEAR_ACCESS_KEY }}
+      LINEAR_ACCESS_KEY: ${{ secrets[fromJSON('{"sdk-common":"LINEAR_ACCESS_KEY_SDK_COMMON","sdk":"LINEAR_ACCESS_KEY_SDK","sdk-solana":"LINEAR_ACCESS_KEY_SDK_SOLANA","sdk-sui":"LINEAR_ACCESS_KEY_SDK_SUI","sdk-starknet":"LINEAR_ACCESS_KEY_SDK_STARKNET","sdk-devtools":"LINEAR_ACCESS_KEY_SDK_DEVTOOLS","sdk-agent":"LINEAR_ACCESS_KEY_SDK_AGENT","sdk-agentkit":"LINEAR_ACCESS_KEY_SDK_AGENTKIT","sdk-react":"LINEAR_ACCESS_KEY_SDK_REACT"}')[inputs.package]] }}
     steps:
+      - name: Missing access key
+        if: env.LINEAR_ACCESS_KEY == ''
+        run: echo "::warning::No Linear access key for $IN_PACKAGE; skipping the Linear release"
+
       - name: Release name
         id: name
         if: env.LINEAR_ACCESS_KEY != ''
@@ -343,6 +347,7 @@ jobs:
           [[ "$NAME" =~ ^@lombard\.finance/sdk(-[a-z]+)?@[0-9]+\.[0-9]+\.[0-9]+$ ]] \
             || { echo "::error::expected one latest package, got '$PACKAGES'"; exit 1; }
           echo "release=$NAME" >> "$GITHUB_OUTPUT"
+          echo "version=${NAME##*@}" >> "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: env.LINEAR_ACCESS_KEY != ''
@@ -358,7 +363,8 @@ jobs:
           access_key: ${{ env.LINEAR_ACCESS_KEY }}
           command: sync
           name: ${{ steps.name.outputs.release }}
-          version: ${{ steps.name.outputs.release }}
+          version: ${{ steps.name.outputs.version }}
+          include_paths: packages/${{ inputs.package }}/**
 
   # One line per successful publish, posted from its own job so the webhook
   # secret never shares a job with the OIDC token. Skipped when it is unset.
